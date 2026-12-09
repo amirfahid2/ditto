@@ -1663,10 +1663,16 @@
     el.appendChild(e);
   }
 
-  function render() {
+  // The board is built off the page and swapped in whole, so the page never empties and never
+  // loses its place (an empty board is short, and the browser would pull the page to the top).
+  // motion: "open" slides the folder's panel down from under its row and brings it into view,
+  // "switch" shows a folder inside the panel; a plain rebuild passes nothing.
+  function render(motion) {
     updateWelcome();
-    grid.innerHTML = "";
+    stopPanelMotion();
     var cols = applyLayout();
+    var kept = focusedPath();
+    var next = document.createDocumentFragment();
     state.squares.forEach(function (sq, i) {
       var b = document.createElement("button");
       b.type = "button";
@@ -1679,6 +1685,7 @@
         cap.textContent = textsLabel(sq) + " " + (openFolderId === sq.id ? "▴" : "▾");
         b.appendChild(cap);
         b.setAttribute("aria-label", "Folder " + (sq.name || "") + ", " + textsLabel(sq));
+        b.setAttribute("aria-expanded", openFolderId === sq.id ? "true" : "false");
       } else if (isSet(sq)) {
         b.className = "sq";
         b.appendChild(labelDiv(sq));
@@ -1698,7 +1705,7 @@
       attachPressEvents(b, topRef,
         function (el) { onSquareTap(i, el); },
         function () { openEditor(topRef); });
-      grid.appendChild(b);
+      next.appendChild(b);
     });
 
     var plus = document.createElement("button");
@@ -1711,7 +1718,7 @@
       render();
       openEditor({ parent: [], item: state.squares.length - 1, isNew: true });
     });
-    grid.appendChild(plus);
+    next.appendChild(plus);
 
     var about = document.createElement("button");
     about.type = "button";
@@ -1719,14 +1726,96 @@
     about.setAttribute("aria-label", "What is this site? Click here");
     about.innerHTML = '<div class="about-sign">?</div><div class="plus-label">What is this site? Click here</div>';
     about.addEventListener("click", openIntroBox);
-    grid.appendChild(about);
+    next.appendChild(about);
 
-    var path = openPath();
+    var path = openPath(), panel = null;
     if (path) {
-      var panel = buildFolderPanel(path);
-      var after = grid.children[Math.floor(path[0] / cols) * cols + cols] || null;   // after the folder's row
-      grid.insertBefore(panel, after);
+      panel = buildFolderPanel(path);
+      var after = next.children[Math.floor(path[0] / cols) * cols + cols] || null;   // after the folder's row
+      next.insertBefore(panel, after);
     }
+    if (grid.replaceChildren) grid.replaceChildren(next); else { grid.textContent = ""; grid.appendChild(next); }
+    if (kept) {   // the square that had the keyboard keeps it
+      var again = grid.querySelector('[data-path="' + kept + '"]');
+      if (again) again.focus({ preventScroll: true });
+    }
+    if (panel && motion) showPanel(panel, grid.children[path[0]], motion);
+  }
+  function focusedPath() {
+    var el = document.activeElement;
+    var tile = el && el.closest ? el.closest("#grid .sq") : null;
+    return tile && tile.dataset.path ? tile.dataset.path : null;
+  }
+
+  /* ---------- a folder opening and closing in place ---------- */
+
+  // The panel grows from nothing under the folder's row while the page scrolls just far enough to
+  // show it, never so far that the folder itself leaves the top of the screen; closing shrinks it
+  // back the same way. One loop drives the height and the scroll together, so the page is never
+  // shorter than where it is scrolled to, and nothing jumps.
+  var PANEL_MS = 260;
+  var panelMotion = null;   // { stop } while a panel is growing or shrinking
+  function easeOut(t) { return 1 - Math.pow(1 - t, 3); }
+  function stopPanelMotion() { if (panelMotion) { var m = panelMotion; panelMotion = null; m.stop(); } }
+  function runPanelMotion(step, done) {
+    var start = null, live = true;
+    panelMotion = { stop: function () { live = false; } };
+    function frame(now) {
+      if (!live) return;
+      if (start === null) start = now;
+      var t = Math.min(1, (now - start) / PANEL_MS);
+      step(easeOut(t));
+      if (t < 1) requestAnimationFrame(frame);
+      else { panelMotion = null; done(); }
+    }
+    requestAnimationFrame(frame);
+  }
+  // How far down the page has to go to show the whole panel: to its bottom edge, but never past
+  // the top of the folder it belongs to.
+  function scrollNeeded(panel, folderTile) {
+    var margin = 12;
+    var below = panel.getBoundingClientRect().bottom + margin - window.innerHeight;
+    if (below <= 0) return 0;
+    var room = folderTile ? folderTile.getBoundingClientRect().top - margin : below;
+    return Math.max(0, Math.min(below, room));
+  }
+  function showPanel(panel, folderTile, motion) {
+    var dy = scrollNeeded(panel, folderTile);
+    if (motion !== "open" || reduceMotion() || !window.requestAnimationFrame) {
+      if (dy > 0) window.scrollBy({ top: dy, left: 0, behavior: reduceMotion() ? "auto" : "smooth" });
+      return;
+    }
+    var h = panel.offsetHeight, y0 = window.scrollY;
+    dy = Math.min(dy, document.documentElement.scrollHeight - window.innerHeight - y0);   // the page is tall enough at every step
+    panel.style.animation = "none";   // the slide takes the place of the fade (and stays off: turning it back on would replay it)
+    panel.style.overflow = "hidden";
+    panel.style.height = "0px";
+    panel.style.opacity = "0";
+    runPanelMotion(function (e) {
+      if (!panel.isConnected) return;
+      panel.style.height = (h * e) + "px";
+      panel.style.opacity = String(Math.min(1, e * 1.5));
+      if (dy > 0) window.scrollTo(0, y0 + dy * e);
+    }, function () {
+      panel.style.overflow = ""; panel.style.height = ""; panel.style.opacity = "";
+    });
+  }
+  // Closing: the panel shrinks back under the folder's row, then the board catches up.
+  function closeTopFolder(tile) {
+    toggleTopFolder(openFolderId);
+    var panel = grid.querySelector(".folder-panel");
+    if (!panel || reduceMotion() || !window.requestAnimationFrame) { render(); return; }
+    stopPanelMotion();
+    var cap = tile && tile.querySelector(".fcap");
+    if (cap) cap.textContent = cap.textContent.replace("\u25B4", "\u25BE");
+    if (tile) tile.setAttribute("aria-expanded", "false");
+    var h = panel.offsetHeight;
+    panel.style.animation = "none";
+    panel.style.overflow = "hidden";
+    runPanelMotion(function (e) {
+      panel.style.height = (h * (1 - e)) + "px";
+      panel.style.opacity = String(Math.max(0, 1 - e * 1.5));
+    }, function () { render(); });
   }
 
   // The open folder's panel under its row. A folder inside it opens in the same panel, with a
@@ -1750,7 +1839,7 @@
       crumb.textContent = breadcrumb(path);
       back.appendChild(chev);
       back.appendChild(crumb);
-      back.addEventListener("click", function () { subFolderIds.pop(); render(); });
+      back.addEventListener("click", function () { subFolderIds.pop(); render("switch"); });
       panel.appendChild(back);
     }
     var inner = document.createElement("div");
@@ -1772,7 +1861,7 @@
         decorate(t, item);
         editBadge(t, ref, item.name);
         attachPressEvents(t, ref,
-          function () { subFolderIds.push(item.id); render(); },
+          function () { subFolderIds.push(item.id); render("switch"); },
           function () { openEditor(ref); });
       } else {
         t.className = "sq";
@@ -1802,8 +1891,9 @@
   function onSquareTap(index, el) {
     var sq = state.squares[index];
     if (isFolder(sq)) {
+      if (openFolderId === sq.id) { closeTopFolder(el); return; }
       toggleTopFolder(sq.id);
-      render();
+      render("open");
     } else if (isSet(sq)) {
       copySquare(sq, el);
     } else {
@@ -1957,8 +2047,9 @@
       if (drag) { drag.drop(); return; }
       var sq = (listAt(ref.parent) || [])[ref.item];
       if (isFolder(sq)) {
-        if (ref.parent.length) subFolderIds.push(sq.id); else toggleTopFolder(sq.id);
-        render();
+        if (ref.parent.length) { subFolderIds.push(sq.id); render("switch"); }
+        else if (openFolderId === sq.id) closeTopFolder(el);
+        else { toggleTopFolder(sq.id); render("open"); }
       }
     }
     function onCancel() {
@@ -2203,7 +2294,7 @@
   document.addEventListener("keydown", function (e) {
     if (e.key !== "Escape") return;
     if (scrim.classList.contains("open")) cancelSheets();
-    else if (subFolderIds.length) { subFolderIds.pop(); render(); }   // out of a folder inside a folder, one level at a time
+    else if (subFolderIds.length) { subFolderIds.pop(); render("switch"); }   // out of a folder inside a folder, one level at a time
   });
 
   function disarmDelete() {

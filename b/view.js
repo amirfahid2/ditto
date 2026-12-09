@@ -165,24 +165,27 @@ function openChain() {
 }
 
 // focus: { top: i } | { item: j } | { panel: "first" | "back" } | undefined
+// The board is built off the page and swapped in whole, so the page never empties and never
+// loses its place (an empty board is short, and the browser would pull the page to the top).
 function render(focus) {
-  grid.textContent = "";
   cols = currentCols();
   const chain = openChain();
   if (chain.length !== path.length) path = path.slice(0, chain.length);
 
+  const next = document.createDocumentFragment();
   board.forEach((sq, i) => {
     const el = squareEl(sq, sq.isFolder && path[0] === i);
     el.addEventListener("click", () => onTopTap(i, el));
-    grid.appendChild(el);
+    next.appendChild(el);
   });
 
   let panel = null;
   if (chain.length) {
     panel = buildPanel(chain);
-    const after = grid.children[Math.floor(path[0] / cols) * cols + cols] || null;   // after the folder's row
-    grid.insertBefore(panel, after);
+    const after = next.children[Math.floor(path[0] / cols) * cols + cols] || null;   // after the folder's row
+    next.insertBefore(panel, after);
   }
+  grid.replaceChildren(next);
 
   let target = null;
   if (focus && focus.top != null) target = grid.querySelectorAll(":scope > .sq")[focus.top] || null;
